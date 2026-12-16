@@ -31,6 +31,15 @@ The script then does five things in order:
 EBI is slow, often about 1 MB/s per connection, so the download can take a few hours. Run the script again after an
 interruption and the download continues where it stopped. With all files present, the rest takes about two minutes.
 
+## All sets
+
+[`docs/all_sets.html`](docs/all_sets.html) shows the same oriented averages for all 12 pick sets in ChlamyAnnotations.
+It covers every replaced tomogram that has picks of a set: 419 set–tomogram pairs on 249 tomograms, superseded vs
+current, without sections.
+
+It was made with the same averaging, but it needs the superseded versions of all 249 tomograms (127 GB, from the same
+2024-04-10 copy). Those aren't distributed here, so `chlamy_position.py` can't rebuild this page.
+
 ## The six tomograms
 
 | EMPIAR-11830 tomogram | run (`rlnTomoMdocName`) | pick set | picks | 80S ribosome picks |
