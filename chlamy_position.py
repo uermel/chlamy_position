@@ -12,8 +12,8 @@ up with the old (superseded) tomograms, not the current ones. This script shows 
 
   1. download the pick lists (STAR files) from GitHub, at a fixed commit;
   2. download the current tomograms from EMPIAR-11830 (EBI);
-  3. check all tomograms against their checksums. EMPIAR no longer serves the superseded tomograms, so get them
-     separately (see README.md) and put them in data/superseded/;
+  3. check all tomograms against their checksums. EMPIAR no longer serves the superseded tomograms, so download
+     them from Google Drive (SUPERSEDED_URL below) and put them in data/superseded/;
   4. for each tomogram, average the picked particles in both versions and cut a few sections through both;
   5. write everything into one self-contained web page, docs/index.html.
 
@@ -54,6 +54,9 @@ from scipy.ndimage import map_coordinates
 GITHUB_REPO = "Chromatin-Structure-Rhythms-Lab/ChlamyAnnotations"
 GITHUB_COMMIT = "1a1a57648219232216cc2662921dc3ea3f57bdfb"
 STAR_FOLDER = "10.1101-2024.12.28.630444/star"
+
+# Superseded tomograms: EMPIAR no longer serves them. Download them from this Google Drive folder into data/superseded/.
+SUPERSEDED_URL = "https://drive.google.com/drive/folders/11xgO_aDBLiDtDK77W50SY8zuPm9bqN7E"
 
 # Current tomograms: EMPIAR-11830 cryo-CARE bin 4 (7.84 A per voxel, 1024 x 1024 x 512, 32-bit floats).
 EMPIAR_URL = "https://ftp.ebi.ac.uk/empiar/world_availability/11830/data/cryocare_bin4/{number}.mrc"
@@ -197,8 +200,8 @@ def check_tomograms(data):
     if missing:
         sys.exit(
             f"Missing superseded tomograms: {', '.join(f'{n}.mrc' for n in missing)}.\n"
-            f"EMPIAR no longer serves them. Download them as described in README.md and put them in "
-            f"{data / 'superseded'}/."
+            f"EMPIAR no longer serves them. Download them from {SUPERSEDED_URL}\n"
+            f"and put them in {data / 'superseded'}/."
         )
     for version in ("superseded", "current"):
         for number, _ in TOMOGRAMS:

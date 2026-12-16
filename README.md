@@ -16,7 +16,7 @@ The page [`docs/index.html`](docs/index.html) shows this for six tomograms. For 
 
 1. Install the three Python packages: `pip install numpy scipy pillow`.
    Or run the script with `uv run chlamy_position.py`, which installs them itself.
-2. Download the six superseded tomograms from **[Google Drive](TODO-link)** and put them in `data/superseded/`.
+2. Download the six superseded tomograms from **[Google Drive](https://drive.google.com/drive/folders/11xgO_aDBLiDtDK77W50SY8zuPm9bqN7E)** and put them in `data/superseded/`.
    They are `433.mrc`, `160.mrc`, `272.mrc`, `455.mrc`, `679.mrc` and `348.mrc`, 537 MB each. EMPIAR no longer serves
    them.
 3. Run `python chlamy_position.py`.
