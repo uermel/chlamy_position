@@ -14,7 +14,9 @@ up with the old (superseded) tomograms, not the current ones. This script shows 
   2. download the current tomograms from EMPIAR-11830 (EBI);
   3. check all tomograms against their checksums. EMPIAR no longer serves the superseded tomograms, so download
      them from Google Drive (SUPERSEDED_URL below) and put them in data/superseded/;
-  4. for each tomogram, average the picked particles in both versions and cut a few sections through both;
+  4. for each tomogram, average the picked particles in both versions and cut a few sections through both. The page
+     also shows the picks realigned to the current tomograms (realigned/rigid/ in this repository, made with
+     realign_picks.py), averaged and drawn on the current tomogram;
   5. write everything into one self-contained web page, docs/index.html.
 
 Picks that sit on their particles average to a clear particle; picks that miss average to a blur.
@@ -46,6 +48,8 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import map_coordinates
 
+from realign_picks import read_transforms
+
 # ----------------------------------------------------------------------------------------------------------------------
 # Settings
 # ----------------------------------------------------------------------------------------------------------------------
@@ -54,6 +58,11 @@ from scipy.ndimage import map_coordinates
 GITHUB_REPO = "Chromatin-Structure-Rhythms-Lab/ChlamyAnnotations"
 GITHUB_COMMIT = "1a1a57648219232216cc2662921dc3ea3f57bdfb"
 STAR_FOLDER = "10.1101-2024.12.28.630444/star"
+
+# The same picks, realigned to the current tomograms, and the rigid transform of each replaced tomogram (this repository).
+HERE = Path(__file__).resolve().parent
+REALIGNED_FOLDER = HERE / "realigned" / "rigid" / "10.1101-2024.12.28.630444"
+TRANSFORMS = HERE / "realigned" / "transforms_rigid.tsv"
 
 # Superseded tomograms: EMPIAR no longer serves them. Download them from this Google Drive folder into data/superseded/.
 SUPERSEDED_URL = "https://drive.google.com/drive/folders/11xgO_aDBLiDtDK77W50SY8zuPm9bqN7E"
@@ -103,6 +112,7 @@ BOX = 48  # edge of the averaged subvolumes, in voxels (38 nm)
 CROP = 256  # edge of the section crops, in voxels (200 nm)
 SECTION_SLICES = 3  # each section is the mean of this many slices
 USER_AGENT = "chlamy-position/1.0"
+REPO_URL = "https://github.com/uermel/chlamy_position"
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -379,11 +389,13 @@ def label(key):
     return f'<span class="k {css_class}">{prefix}{html.escape(PARTICLES[key]["name"])}</span>'
 
 
-def average_row(key, volumes, positions, angles):
-    """HTML: the average of the picks of one set, superseded vs current, top and side view."""
-    groups, used = [], 0
-    for version, title in (("superseded", "superseded"), ("current", "current (EMPIAR now)")):
-        average, used = average_picks(volumes[version], positions, angles)
+def average_row(key, versions):
+    """HTML: the average of the picks of one set in each version, top and side view.
+    versions: a list of (title, volume, positions, angles)."""
+    groups, counts = [], []
+    for title, volume, positions, angles in versions:
+        average, used = average_picks(volume, positions, angles)
+        counts.append(str(used))
         top, side = central_views(average)
         cells = "".join(
             f'<figure class="avg"><img src="{embedded_image(view, 4, "png", 0.5)}" alt="{name}">'
@@ -391,55 +403,101 @@ def average_row(key, volumes, positions, angles):
             for view, name in ((top, "XY"), (side, "XZ"))
         )
         groups.append(f'<div class="avggrp"><div class="avglab">{title}</div>{cells}</div>')
+    used = counts[0] if len(set(counts)) == 1 else " / ".join(counts)  # picks near the edge are left out
     return (
         f'<div class="avgrow"><div class="pairhead">{label(key)}, average of {used} picks</div>{"".join(groups)}</div>'
     )
 
 
-def section_pair(key, z, x0, y0, volumes, overlay):
-    """HTML: the same section through the superseded and the current tomogram, with the picks as circles."""
+def section_pair(key, panels):
+    """HTML: sections through the tomograms, with the picks as circles.
+    panels: a list of (title, volume, z, x0, y0, overlay); the first one names the place in the heading."""
+    _, _, z, x0, y0, _ = panels[0]
     where = f"section {z} (average of {SECTION_SLICES}), x {x0}–{x0 + CROP - 1}, y {y0}–{y0 + CROP - 1}"
     figures = []
-    for version, title in (("superseded", "superseded"), ("current", "current (EMPIAR now)")):
-        crop = section(volumes[version], z)[y0 : y0 + CROP, x0 : x0 + CROP][::-1]  # y pointing up, as in 3dmod
+    for title, volume, pz, px, py, overlay in panels:
+        crop = section(volume, pz)[py : py + CROP, px : px + CROP][::-1]  # y pointing up, as in 3dmod
+        place = (
+            ""
+            if (pz, px, py) == (z, x0, y0)
+            else f'<br><span class="muted">section {pz}, x {px}–{px + CROP - 1}, y {py}–{py + CROP - 1}</span>'
+        )
         figures.append(
             f'<figure><div class="im"><img src="{embedded_image(crop, 2, "jpeg", 1.0)}" alt="{title}">'
             f'<svg viewBox="0 0 {CROP} {CROP}" preserveAspectRatio="none">{overlay}</svg></div>'
-            f"<figcaption><b>{title}</b></figcaption></figure>"
+            f"<figcaption><b>{title}</b>{place}</figcaption></figure>"
         )
     return f'<div class="pair"><div class="pairhead">{label(key)} picks · <span class="muted">{where}</span></div>{"".join(figures)}</div>'
 
 
-def tomogram_section(number, key, data, stars):
-    """HTML for one tomogram: averages of its picks and the control picks, and three sections."""
-    volumes = {version: read_mrc(data / version / f"{number}.mrc") for version in ("superseded", "current")}
-    depth, height, length = volumes["current"].shape
+def mapped_crop(transform, z, x0, y0, depth, height, length):
+    """Section and crop corner in the current tomogram that show the place of crop (z, x0, y0) of the superseded one.
+    The transform maps unbinned pixels; the crop centre is mapped and the crop is kept inside the volume."""
+    R, t = transform
+    centre = (R @ (np.array([x0 + CROP / 2, y0 + CROP / 2, z]) * BINNING) + t) / BINNING
+    return (
+        int(np.clip(round(centre[2]), 0, depth - 1)),
+        int(np.clip(round(centre[0] - CROP / 2), 0, length - CROP)),
+        int(np.clip(round(centre[1] - CROP / 2), 0, height - CROP)),
+    )
+
+
+def tomogram_section(number, key, data, stars, realigned, transforms):
+    """HTML for one tomogram: averages of its picks and the control picks, and three sections.
+    Each shows the superseded tomogram, the current one, and the current one with the realigned picks."""
+    old, new = (read_mrc(data / version / f"{number}.mrc") for version in ("superseded", "current"))
+    depth, height, length = new.shape
     positions, angles, runs = picks_on(stars[key], number)
+    new_positions, new_angles, _ = picks_on(realigned[key], number)
     control_positions, control_angles, _ = picks_on(stars[CONTROL], number)
     radius, control_radius = PARTICLES[key]["radius"], PARTICLES[CONTROL]["radius"]
+    now, fixed = "current (EMPIAR now)", "current, realigned picks"
 
-    parts = [average_row(key, volumes, positions, angles)]
-    if len(control_positions):
-        parts.append(average_row(CONTROL, volumes, control_positions, control_angles))
+    parts = [
+        average_row(
+            key,
+            [
+                ("superseded", old, positions, angles),
+                (now, new, positions, angles),
+                (fixed, new, new_positions, new_angles),
+            ],
+        )
+    ]
+    if len(control_positions):  # the control picks fit the current tomograms and are not realigned
+        parts.append(
+            average_row(
+                CONTROL,
+                [("superseded", old, control_positions, control_angles), (now, new, control_positions, control_angles)],
+            )
+        )
 
-    def overlay(z, x0, y0):
-        return circles_svg(positions, radius, z, x0, y0, "set") + circles_svg(
+    def overlay(set_positions, z, x0, y0):
+        return circles_svg(set_positions, radius, z, x0, y0, "set") + circles_svg(
             control_positions, control_radius, z, x0, y0, "ctrl"
         )
 
+    def panels(z, x0, y0):
+        z1, x1, y1 = mapped_crop(transforms[number], z, x0, y0, depth, height, length)
+        return [
+            ("superseded", old, z, x0, y0, overlay(positions, z, x0, y0)),
+            (now, new, z, x0, y0, overlay(positions, z, x0, y0)),
+            (fixed, new, z1, x1, y1, overlay(new_positions, z1, x1, y1)),
+        ]
+
     for z in busiest_sections(positions, radius, depth, how_many=2):
         x0, y0 = busiest_crop(positions, z, radius, length, height)
-        parts.append(section_pair(key, z, x0, y0, volumes, overlay(z, x0, y0)))
+        parts.append(section_pair(key, panels(z, x0, y0)))
     if len(control_positions):
         z = busiest_sections(control_positions, control_radius, depth, how_many=1)[0]
         x0, y0 = busiest_crop(control_positions, z, control_radius, length, height)
-        parts.append(section_pair(CONTROL, z, x0, y0, volumes, overlay(z, x0, y0)))
+        parts.append(section_pair(CONTROL, panels(z, x0, y0)))
 
     name = html.escape(PARTICLES[key]["name"])
     github = f"https://github.com/{GITHUB_REPO}/blob/{GITHUB_COMMIT}/{STAR_FOLDER}/"
     star_links = " and ".join(
         f'<a href="{github}{f}">{f}</a>' for f in (PARTICLES[key]["star"], PARTICLES[CONTROL]["star"])
     )
+    fixed_link = f"{REPO_URL}/blob/main/realigned/rigid/{REALIGNED_FOLDER.name}/{PARTICLES[key]['star']}"
     counts = f"{len(positions)} {name} picks · " + (
         f"{len(control_positions)} 80S ribosome picks" if len(control_positions) else "no 80S ribosome picks"
     )
@@ -449,7 +507,8 @@ def tomogram_section(number, key, data, stars):
   <h2>{name} · tomogram {number}</h2>
   <p class="muted">{html.escape(", ".join(runs))} · {counts}</p>
   <p class="src">Current volume: <a href="{url}">{url}</a> · picks: {star_links}
-  (rows with <code>rlnTomoName = tomo_{number:04d}</code>)</p>
+  (rows with <code>rlnTomoName = tomo_{number:04d}</code>) · realigned picks:
+  <a href="{fixed_link}">realigned/rigid/{REALIGNED_FOLDER.name}/{PARTICLES[key]["star"]}</a></p>
   {"".join(parts)}
 </section>"""
 
@@ -479,7 +538,7 @@ p { margin: 6px 0; }
 .toc { position: sticky; top: 0; z-index: 3; background: var(--surface); border-bottom: 1px solid var(--border); padding: 8px 0; font-size: 14px; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
 .toc label { margin-left: auto; cursor: pointer; }
 section { border-top: 1px solid var(--border); padding-top: 18px; margin-top: 22px; scroll-margin-top: 80px; }
-.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0; }
+.pair { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 14px 0; }
 .pairhead { grid-column: 1 / -1; font-size: 14px; }
 figure { margin: 0; }
 .im { position: relative; aspect-ratio: 1; background: #000; border-radius: 4px; overflow: hidden; }
@@ -494,11 +553,11 @@ body.nocircles svg { display: none; }
 .k.ctrl { border-color: var(--ctrl); border-bottom-style: dashed; }
 .avgrow { display: flex; flex-wrap: wrap; gap: 10px 26px; align-items: flex-start; margin: 12px 0; }
 .avgrow .pairhead { flex-basis: 100%; }
-.avggrp { display: flex; gap: 6px; align-items: flex-start; flex-wrap: wrap; }
-.avglab { flex-basis: 100%; font-size: 13px; color: var(--text-2); }
+.avggrp { display: grid; grid-template-columns: auto auto; gap: 0 6px; align-items: start; }
+.avglab { grid-column: 1 / -1; font-size: 13px; color: var(--text-2); }
 figure.avg img { width: 150px; height: 150px; display: block; border-radius: 4px; }
 figure.avg figcaption { text-align: center; color: var(--text-2); }
-@media (max-width: 700px) { .pair { grid-template-columns: 1fr; } figure.avg img { width: 120px; height: 120px; } }
+@media (max-width: 900px) { .pair { grid-template-columns: 1fr; } figure.avg img { width: 120px; height: 120px; } }
 </style>
 </head>
 <body>
@@ -508,7 +567,8 @@ figure.avg figcaption { text-align: center; color: var(--text-2); }
   <p>In February 2025, EMPIAR-11830 replaced its cryo-CARE bin-4 tomograms numbered 1–712. They had been reconstructed
   with outdated tilt-series alignments. Some pick sets in the <a href="https://github.com/{{REPO}}">ChlamyAnnotations</a>
   GitHub repository line up with the superseded tomograms, not the current ones. This page shows six tomograms where this is
-  clear. For each, the same picks are drawn on the superseded volume and on the current one.</p>
+  clear. For each, the same picks are drawn on the superseded volume and on the current one. The third column shows the
+  picks after realignment to the current tomograms.</p>
   <ul>
     <li><b>Average of all picks:</b> 48-voxel subvolumes cut at every pick, rotated into a common frame with the
     orientations in the STAR file (<code>rlnAngleRot</code>, <code>rlnAngleTilt</code>, <code>rlnAnglePsi</code>, RELION
@@ -518,6 +578,11 @@ figure.avg figcaption { text-align: center; color: var(--text-2); }
     within the particle radius of the section, smaller the further away they are.</li>
     <li><b>Control:</b> <span class="k ctrl">80S ribosome</span> picks from the same repository, on the same tomograms.
     They line up with the current volumes, so their averages behave the opposite way.</li>
+    <li><b>Current, realigned picks:</b> the picks mapped from the superseded to the current tomogram with a rigid
+    transform (rotation and translation, orientations rotated by the same rotation), found by registering the two
+    volumes. Its sections show the place in the current tomogram that the transform maps the crop to. The 80S ribosome
+    picks are not realigned. Files and method: <a href="{{REPO_URL}}">{{REPO_URL}}</a>; all pick sets:
+    <a href="all_sets.html">all_sets.html</a>.</li>
   </ul>
 </div>
 <nav class="toc">{{TOC}} <label><input type="checkbox" id="circ" checked> show circles</label></nav>
@@ -560,14 +625,17 @@ def main():
 
     print("4. Averages and sections")
     stars = {key: read_star(data / "star" / PARTICLES[key]["star"]) for key in {k for _, k in TOMOGRAMS} | {CONTROL}}
+    realigned = {key: read_star(REALIGNED_FOLDER / PARTICLES[key]["star"]) for key in {k for _, k in TOMOGRAMS}}
+    transforms = read_transforms(TRANSFORMS)
     sections = []
     for number, key in TOMOGRAMS:
-        sections.append(tomogram_section(number, key, data, stars))
+        sections.append(tomogram_section(number, key, data, stars, realigned, transforms))
         print(f"  tomogram {number}: done")
 
     print("5. Web page")
     toc = " · ".join(f'<a href="#t{n}">{html.escape(PARTICLES[k]["name"])} · tomogram {n}</a>' for n, k in TOMOGRAMS)
-    page = PAGE.replace("{{REPO}}", GITHUB_REPO).replace("{{TOC}}", toc).replace("{{SECTIONS}}", "".join(sections))
+    page = PAGE.replace("{{REPO}}", GITHUB_REPO).replace("{{REPO_URL}}", REPO_URL).replace("{{TOC}}", toc)
+    page = page.replace("{{SECTIONS}}", "".join(sections))
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page)
